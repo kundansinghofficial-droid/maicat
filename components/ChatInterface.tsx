@@ -30,6 +30,16 @@ interface Message {
   imageUrl?: string;
 }
 
+// Extend Window interface for AI Studio API Key Selection
+declare global {
+  interface Window {
+    aistudio: {
+      hasSelectedApiKey: () => Promise<boolean>;
+      openSelectKey: () => Promise<void>;
+    };
+  }
+}
+
 export default function ChatInterface() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
@@ -38,7 +48,14 @@ export default function ChatInterface() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [showDisclaimer, setShowDisclaimer] = useState(true);
   const [isDarkMode, setIsDarkMode] = useState(true);
+  const [showKeySelection, setShowKeySelection] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  // Handle mounting
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // Toggle theme
   useEffect(() => {
@@ -71,11 +88,21 @@ export default function ChatInterface() {
 
     setMessages(prev => [...prev, userMessage]);
     setInput('');
-    setSelectedImage(null);
     setIsLoading(true);
+    setSelectedImage(null);
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.NEXT_PUBLIC_GEMINI_API_KEY! });
+      const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        throw new Error("API_KEY_MISSING");
+      }
+      
+      // Basic validation of the key format
+      if (!apiKey.startsWith("AIza")) {
+        throw new Error("INVALID_API_KEY_FORMAT");
+      }
+      
+      const ai = new GoogleGenAI({ apiKey });
       
       let response: GenerateContentResponse;
       
@@ -109,12 +136,27 @@ export default function ChatInterface() {
       };
 
       setMessages(prev => [...prev, assistantMessage]);
-    } catch (error) {
-      console.error("Chat error:", error);
+    } catch (error: any) {
+      console.error("Chat error details:", error);
+      let errorText = "I encountered an error while processing your request. Please ensure your internet connection is stable and try again.";
+      
+      if (error.message === "API_KEY_MISSING") {
+        errorText = "The Gemini API key is missing. Please configure 'NEXT_PUBLIC_GEMINI_API_KEY' in your environment variables and redeploy.";
+      } else if (error.message === "INVALID_API_KEY_FORMAT") {
+        errorText = "The provided API key format seems invalid. It should typically start with 'AIza'. Please check your key in the Hostinger panel.";
+      } else if (error.message?.includes("Requested entity was not found")) {
+        errorText = "The requested model ('gemini-3-flash-preview') was not found. This might be due to region restrictions or an invalid API key.";
+      } else if (error.message?.includes("Failed to fetch") || error.name === "TypeError") {
+        errorText = "Network Error: I couldn't reach the Google AI servers. This might be due to a firewall, adblocker, or your hosting provider's network restrictions.";
+      } else if (error.message) {
+        // Show the actual error message for better diagnostics
+        errorText = `API Error: ${error.message}`;
+      }
+
       const errorMessage: Message = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: "I encountered an error while processing your request. Please ensure your internet connection is stable and try again.",
+        content: errorText,
         timestamp: new Date(),
       };
       setMessages(prev => [...prev, errorMessage]);
@@ -142,6 +184,15 @@ export default function ChatInterface() {
   const handleGenerateImage = async () => {
     if (!input.trim()) return;
     
+    // Check for API key selection for image generation models
+    if (typeof window !== 'undefined' && window.aistudio) {
+      const hasKey = await window.aistudio.hasSelectedApiKey();
+      if (!hasKey) {
+        setShowKeySelection(true);
+        return;
+      }
+    }
+    
     setIsLoading(true);
 
     const userMessage: Message = {
@@ -156,7 +207,17 @@ export default function ChatInterface() {
     setInput('');
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.NEXT_PUBLIC_GEMINI_API_KEY! });
+      const apiKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY?.trim();
+      if (!apiKey) {
+        throw new Error("API_KEY_MISSING");
+      }
+      
+      // Basic validation of the key format
+      if (!apiKey.startsWith("AIza")) {
+        throw new Error("INVALID_API_KEY_FORMAT");
+      }
+      
+      const ai = new GoogleGenAI({ apiKey });
       
       const response = await ai.models.generateContent({
         model: 'gemini-3.1-flash-image-preview',
@@ -197,17 +258,44 @@ export default function ChatInterface() {
       } else {
         throw new Error("No image generated");
       }
-    } catch (error) {
-      console.error("Image generation error:", error);
+    } catch (error: any) {
+      console.error("Image generation error details:", error);
+      let errorText = "I encountered an error while generating the image. Please try again.";
+      
+      if (error.message === "API_KEY_MISSING") {
+        errorText = "The Gemini API key is missing. Please configure 'NEXT_PUBLIC_GEMINI_API_KEY' in your environment variables and redeploy.";
+      } else if (error.message === "INVALID_API_KEY_FORMAT") {
+        errorText = "The provided API key format seems invalid. It should typically start with 'AIza'. Please check your key in the Hostinger panel.";
+      } else if (error.message?.includes("Requested entity was not found")) {
+        // Reset key selection if it was a key error
+        if (typeof window !== 'undefined' && window.aistudio) {
+          setShowKeySelection(true);
+        }
+        errorText = "The requested model ('gemini-3.1-flash-image-preview') was not found. This might be due to region restrictions or an invalid API key.";
+      } else if (error.message?.includes("Failed to fetch") || error.name === "TypeError") {
+        errorText = "Network Error: I couldn't reach the Google AI servers. This might be due to a firewall, adblocker, or your hosting provider's network restrictions.";
+      } else if (error.message) {
+        errorText = `API Error: ${error.message}`;
+      }
+
       const errorMessage: Message = {
         id: (Date.now() + 1).toString(),
         role: 'assistant',
-        content: "I encountered an error while generating the image. Please try again.",
+        content: errorText,
         timestamp: new Date(),
       };
       setMessages(prev => [...prev, errorMessage]);
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleOpenKeySelection = async () => {
+    if (typeof window !== 'undefined' && window.aistudio) {
+      await window.aistudio.openSelectKey();
+      setShowKeySelection(false);
+      // Proceed to generate image after key selection
+      handleGenerateImage();
     }
   };
 
@@ -218,7 +306,7 @@ export default function ChatInterface() {
     )}>
       {/* Sidebar */}
       <AnimatePresence mode="wait">
-        {(isSidebarOpen || typeof window !== 'undefined' && window.innerWidth >= 1024) && (
+        {mounted && (isSidebarOpen || (typeof window !== 'undefined' && window.innerWidth >= 1024)) && (
           <motion.aside 
             initial={{ x: -300 }}
             animate={{ x: 0 }}
@@ -423,6 +511,59 @@ export default function ChatInterface() {
           </div>
         </header>
 
+        {/* Key Selection Modal */}
+        <AnimatePresence>
+          {showKeySelection && (
+            <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+              <motion.div 
+                initial={{ scale: 0.9, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.9, opacity: 0 }}
+                className={cn(
+                  "max-w-md w-full p-8 rounded-[32px] shadow-2xl border text-center",
+                  isDarkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100"
+                )}
+              >
+                <div className="w-16 h-16 bg-blue-100 rounded-2xl flex items-center justify-center mx-auto mb-6">
+                  <Settings className="w-8 h-8 text-blue-600" />
+                </div>
+                <h3 className={cn(
+                  "text-xl font-bold mb-4",
+                  isDarkMode ? "text-white" : "text-slate-800"
+                )}>API Key Required</h3>
+                <p className={cn(
+                  "text-sm mb-8 leading-relaxed",
+                  isDarkMode ? "text-slate-400" : "text-slate-500"
+                )}>
+                  To generate medical illustrations, you must select a valid Gemini API key from a paid Google Cloud project.
+                </p>
+                <div className="space-y-3">
+                  <button 
+                    onClick={handleOpenKeySelection}
+                    className="w-full py-4 px-6 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-2xl transition-all shadow-lg shadow-blue-900/20 active:scale-[0.98]"
+                  >
+                    Select API Key
+                  </button>
+                  <button 
+                    onClick={() => setShowKeySelection(false)}
+                    className={cn(
+                      "w-full py-4 px-6 font-bold rounded-2xl transition-all active:scale-[0.98]",
+                      isDarkMode ? "text-slate-400 hover:bg-slate-800" : "text-slate-500 hover:bg-slate-50"
+                    )}
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <p className="mt-6 text-[10px] text-slate-500 uppercase tracking-widest font-bold">
+                  <a href="https://ai.google.dev/gemini-api/docs/billing" target="_blank" rel="noopener noreferrer" className="hover:text-blue-500 underline">
+                    Learn about Gemini API billing
+                  </a>
+                </p>
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>
+
         {/* Chat Area */}
         <div className={cn(
           "flex-1 overflow-y-auto px-4 py-8 space-y-8 scroll-smooth custom-scrollbar transition-colors duration-300",
@@ -548,7 +689,7 @@ export default function ChatInterface() {
                   </div>
                   <div className="flex items-center gap-2 px-3">
                     <span className="text-[10px] font-bold text-slate-300 uppercase tracking-widest">
-                      {msg.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {msg.timestamp instanceof Date ? msg.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
                     </span>
                     {msg.role === 'assistant' && (
                       <div className="flex items-center gap-1">
